@@ -30,6 +30,13 @@ def test_golden_column_base_with_shear_lug_and_reactions():
         db_anchor_mm=25.0,
         mu_friction=0.20,  # Fricción disponible = 0.20 * 600 = 120 kN < V = 180 kN -> Requiere shear lug
         code="US",
+        # e = 141.7 mm > e_crit = 400/2 - 600000/(2*13.8125*300) = 127.6 mm: hay traccion
+        # en los pernos (AISC DG1) y su geometria es necesaria para poder verificar.
+        hef_mm=300.0,
+        ca1_mm=1000.0,
+        ca2_mm=1000.0,
+        s_anchor_mm=300.0,
+        Abrg_mm2=2000.0,
     )
 
     res = disenar_base(inp)

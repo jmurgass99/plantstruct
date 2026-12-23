@@ -23,13 +23,26 @@ K_Y_BASIS_EXACT = (
 )
 
 
+#: EN 1991-1-4 Tabla 4.1: longitud de rugosidad z0 y altura mínima z_min [m] por categoría.
+_TERRAIN_Z0_ZMIN_M: dict[int, tuple[float, float]] = {
+    0: (0.003, 1.0), 1: (0.01, 1.0), 2: (0.05, 2.0), 3: (0.3, 5.0), 4: (1.0, 10.0),
+}
+_Z_MAX_M = 200.0
+
+
 def calculate_wind_pressure(
     basic_wind_speed_m_s: float,  # Velocidad básica del viento v_b (m/s)
     height_z_m: float,            # Altura de la corona o alero (m)
     terrain_category: int | str = 2,  # Categoría de terreno (0 a IV)
     air_density: float = 1.25     # Densidad del aire (kg/m3)
 ) -> float:
-    """Calcula la presión dinámica de pico q_p(z) según EN 1991-1-4."""
+    """Presión dinámica de pico q_p(z) según EN 1991-1-4 §4.5, expresión general recomendada.
+
+        q_p = [1 + 7·I_v(z)]·½·rho·v_m²,  v_m = k_r·ln(z/z0)·v_b,  I_v = 1/ln(z/z0)
+
+    con c_o = 1, k_I = 1 y z = max(z, z_min). No aplica anejos nacionales: el alemán, por
+    ejemplo, usa leyes potenciales propias que dan valores menores.
+    """
     q_b = 0.5 * air_density * (basic_wind_speed_m_s ** 2)
 
     _CAT_MAP = {"0": 0, "I": 1, "1": 1, "II": 2, "2": 2, "III": 3, "3": 3, "IV": 4, "4": 4}
@@ -40,16 +53,15 @@ def calculate_wind_pressure(
             "Valores permitidos según EN 1991-1-4 Tabla 4.1: 0, 1, 2, 3, 4 (o '0', 'I', 'II', 'III', 'IV')."
         )
 
-    if cat == 0:
-        ce = 3.0 * (height_z_m / 10.0) ** 0.17
-    elif cat == 1:
-        ce = 2.5 * (height_z_m / 10.0) ** 0.19
-    elif cat == 2:
-        ce = 2.1 * (height_z_m / 10.0) ** 0.22
-    elif cat == 3:
-        ce = 1.8 * (height_z_m / 10.0) ** 0.25
-    elif cat == 4:
-        ce = 1.2 * (height_z_m / 10.0) ** 0.30
+    if not 0.0 < height_z_m <= _Z_MAX_M:
+        raise ValueError(
+            f"calculate_wind_pressure: height_z_m={height_z_m:g} fuera de (0, {_Z_MAX_M:g}] m, "
+            "el rango de EN 1991-1-4 §4.3.2."
+        )
+    z0, z_min = _TERRAIN_Z0_ZMIN_M[cat]
+    ln_z = math.log(max(height_z_m, z_min) / z0)
+    c_r = 0.19 * (z0 / 0.05) ** 0.07 * ln_z   # k_r·ln(z/z0), ecs. (4.4) y (4.5)
+    ce = (1.0 + 7.0 / ln_z) * c_r ** 2        # I_v = 1/ln(z/z0), ecs. (4.7) y (4.8)
 
     qp = ce * q_b
     return qp / 1000.0  # -> en kPa (kN/m2)

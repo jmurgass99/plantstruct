@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0 — 2026-12-23
+
+Correcciones de resultados del lado inseguro encontradas en una auditoría. Los tests nuevos están en `tests/test_auditoria_fallos_inseguros.py`. **Cambian resultados: hay que repetir los cálculos hechos con 0.2.1 o anteriores.**
+
+- `memos.render_tank_memo` y `POST /api/tanks/api650/full-design`: la compresión del manto por peso y vuelco sísmico (§E.6.2.2) entra en el pandeo; antes era siempre 0. F_C de §E.6.2.2.3 entra en el veredicto cuando hay F_y. El vuelco y el cortante incluyen manto y techo.
+- `TankMemoInput`: `rho_l_kg_m3` y `liquid_G` describen el mismo dato; basta uno y, si se contradicen, `ValueError`. La API ignoraba la densidad al calcular el espesor. Nueva entrada `Fy_shell_MPa`.
+- `bases_columna.disenar_base`: con momento se resuelve el equilibrio del bloque de AISC DG1 (presión, longitud del bloque y tracción de pernos). Antes no se comprobaba el aplastamiento y T se subestimaba. Nuevas entradas `N_mm`, `B_mm` y salidas `fp_MPa`, `fp_max_MPa`, `Y_mm`, `bearing_ok`. Si la placa no equilibra las cargas, `Tu_anchor_kN` es `None` y `cumple` es `False`.
+- `composite_beams`: AISC usa solo el hormigón situado sobre la chapa; EN 1994 homogeneiza con n = 2·E_a/E_cm, aplica Steiner completo y reduce los pernos con k_t. Sin `rib_width_mm` y con chapa la viga EN 1994 no se da por viable. Las flechas incluyen la fase de obra y las cargas puntuales. `deck_height_mm` debe ser menor que `slab_thickness_mm`.
+- `portal_frame.calculate_wind_pressure`: expresión general de EN 1991-1-4 en vez de leyes potenciales por categoría, con z_min; z fuera de (0, 200] m da `ValueError`.
+- `memos.render_tank_memo` y la API comprueban la tracción anular hidrostática más sísmica (nueva `tanks.seismic_hoop_stress`, salida `hoop_seismic`) frente a min(1,33·S_d; 0,9·F_y). Tests en `tests/test_traccion_anular_sismica_y_parche.py`.
+- `ec1_silos.patch_load` usa C_pf de EN 1991-4 (5.9)-(5.10) con `h_c`, `C_op` y `e_f` opcionales (nueva `patch_load_coefficient`); en silos intermedios el coeficiente fijo anterior quedaba hasta un 46 % por debajo. `flow_pressure_funnel` emite un aviso: su expresión no tiene fuente.
+- `silo_buckling.buckling_resistance`: parámetro `fyk` con la curva χ(λ) de EN 1993-1-6; sin él avisa de que la resistencia es solo elástica.
+
 ## 0.2.1 — 2026-11-02
 
 - `bases_columna.check_anchor_shear_aci318_17_7` (añadida en 1cc2f67): el arrancamiento por palanca de §17.7.3 tomaba N_cp = n·N_b, sin solape de conos ni bordes. En el caso de la placa con gran excentricidad (4 × M24, h_ef = 450 mm, s = 200 mm) daba φV_cp = 2928 kN, 12 veces el valor con el cono de grupo. Ahora N_cpg = N_cbg de §17.6.2 (A_Nc/A_Nco·ψ_ed,N·ψ_c,N·N_b) con la malla declarada en el docstring; sin `s_anchor_mm` usa un solo cono (cota inferior). Se añaden `s_anchor_mm`, `fya_MPa` (f_uta ≤ 1,9·f_ya) y `cast_in` (`tests/test_anchor_pryout_group_cone.py`).

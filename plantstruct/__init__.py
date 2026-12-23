@@ -1,4 +1,4 @@
-__version__ = "0.2.1"
+__version__ = "0.3.0"
 
 from .tanks import shell_thickness_one_foot, hoop_tension  # noqa: F401
 

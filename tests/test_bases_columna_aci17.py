@@ -61,7 +61,7 @@ def _inp(**kw) -> BaseColumnaInput:
     base = dict(
         P_kN=600.0,
         V_kN=0.0,
-        M_kNm=135.0,     # produce Tu = 150 kN (ver test_tu_positivo_en_el_caso_base)
+        M_kNm=104.6267,  # produce Tu = 150 kN (ver test_tu_positivo_en_el_caso_base)
         bf_mm=200.0,
         d_mm=300.0,
         fc_MPa=25.0,
@@ -473,13 +473,15 @@ def test_con_geometria_completa_y_suficiente_si_se_verifica():
 def test_embebido_corto_reprueba_lo_que_el_acero_solo_aprobaba():
     """EL DEFECTO, en una linea.
 
-    Tu = 150 kN.  P = 600 kN, M = 135 kNm, d = 300 -> N = 400 mm, brazo = N-100 = 300:
-        Tu = 135000/300 - 600/2 = 450 - 300 = 150 kN
+    Tu = 150 kN.  P = 600 kN, M = 104.6267 kNm, placa 400 x 300 mm, pernos a 150 mm del eje.
+    Equilibrio con bloque rectangular a f_p,max = 0.65*0.85*25 = 13.8125 MPa:
+        C = P + Tu = 750 kN  ->  Y = 750000/(13.8125*300) = 180.9955 mm
+        M = 750*(0.200 - 0.0904977) + 150*0.150 = 104.6267 kNm
     Solo acero: 412.33 kN nominal (309.25 de diseno) -> aprobaba.
     Con h_ef = 150 mm el cono de hormigon da 107.17 kN de diseno -> NO cumple.
     """
     res = disenar_base(_inp(**_geom(hef_mm=150.0)))
-    assert res.Tu_anchor_kN == pytest.approx(150.0, rel=1e-9)
+    assert res.Tu_anchor_kN == pytest.approx(150.0, rel=1e-5)
     assert res.anchor_tension.steel_capacity_kN == pytest.approx(412.3340278, rel=1e-7)
     assert res.anchor_tension.governing_mode == "concrete_breakout"
     assert res.anchor_tension.is_ok is False

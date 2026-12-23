@@ -31,6 +31,8 @@ from ._composite.composite_beam import (
     shear_connector_resistance as ec4_stud_resistance,
     partial_interaction as ec4_partial_interaction,
     m_rd_partial_interaction as ec4_m_rd_partial,
+    kt_max_table_6_2,
+    kt_profiled_transverse,
 )
 
 
@@ -69,6 +71,11 @@ class StudConnectorSpec:
     height_mm: float = 95.0        # Total stud height after weld
     Rg: float = 1.0                # AISC deck group factor
     Rp: float = 0.75               # AISC deck position factor (0.75 perpendicular deck)
+    # Chapa nervada en EC4 (§6.6.4.2, nervios perpendiculares a la viga):
+    rib_width_mm: float | None = None  # ancho medio b0 del nervio; sin él k_t no se puede calcular
+    studs_per_rib: int = 1
+    sheet_thickness_mm: float = 1.0
+    welded_through: bool = True
 
 
 @dataclass(frozen=True)
@@ -95,6 +102,8 @@ class IndustrialMezzanineDemand:
             raise ValueError("span_m y spacing_m deben ser estrictamente positivos.")
         if self.slab_thickness_mm <= 0:
             raise ValueError("slab_thickness_mm debe ser estrictamente positivo.")
+        if not 0 <= self.deck_height_mm < self.slab_thickness_mm:
+            raise ValueError("deck_height_mm debe estar en [0, slab_thickness_mm): el canto de losa incluye la chapa.")
         if self.concrete_f_c_MPa <= 0:
             raise ValueError("concrete_f_c_MPa debe ser estrictamente positivo.")
 
@@ -222,7 +231,12 @@ def calculate_industrial_mezzanine_loads(
     w_live_N_mm = w_live_kN_m
     w_total_N_mm = w_dead_total_kN_m + w_live_kN_m
 
+    w_steel_only = 0.0 if demand.shored_construction else w_dead_construction_kN_m
+
     return {
+        "w_steel_only_N_mm": w_steel_only,
+        "P_live_N": demand.point_load_live_kN * 1000.0,
+        "P_total_N": (demand.point_load_dead_kN + demand.point_load_live_kN) * 1000.0,
         "w_dead_construction_kN_m": w_dead_construction_kN_m,
         "w_dead_total_kN_m": w_dead_total_kN_m,
         "w_live_kN_m": w_live_kN_m,
@@ -270,7 +284,7 @@ def design_industrial_composite_beam(
             Es_MPa=profile.Es_MPa,
         )
         aisc_slab = AISCSlabSpec(
-            t_slab_mm=demand.slab_thickness_mm,
+            t_slab_mm=demand.slab_thickness_mm - demand.deck_height_mm,  # solo lo que hay sobre la chapa
             fc_MPa=demand.concrete_f_c_MPa,
             wc_kg_m3=demand.concrete_density_kg_m3,
             h_deck_mm=demand.deck_height_mm,
@@ -313,6 +327,9 @@ def design_industrial_composite_beam(
             w_total_N_per_mm=loads["w_total_N_mm"],
             live_deflection_limit_ratio=demand.live_deflection_limit_ratio,
             total_deflection_limit_ratio=demand.total_deflection_limit_ratio,
+            w_steel_only_N_per_mm=loads["w_steel_only_N_mm"],
+            P_live_N=loads["P_live_N"],
+            P_total_N=loads["P_total_N"],
         )
 
         # Find governing failure mode
@@ -377,6 +394,15 @@ def design_industrial_composite_beam(
             fck=fck,
             h_sc=stud_spec.height_mm,
         )
+        # Reducción por chapa nervada perpendicular (§6.6.4.2). Sin el ancho del nervio solo se
+        # conoce el tope k_t,max: se calcula con él, pero la viga no se da por viable.
+        rib_missing = hp_mm > 0 and stud_spec.rib_width_mm is None
+        if hp_mm > 0:
+            kt_cap = kt_max_table_6_2(stud_spec.studs_per_rib, stud_spec.welded_through,
+                                      stud_spec.sheet_thickness_mm)
+            P_rd_one_stud_N *= kt_cap if rib_missing else kt_profiled_transverse(
+                b0=stud_spec.rib_width_mm, hp=hp_mm, hsc=stud_spec.height_mm,
+                n_r=stud_spec.studs_per_rib, kt_max=kt_cap)
         P_rd_one_stud = P_rd_one_stud_N / 1000.0  # kN
 
 
@@ -424,14 +450,22 @@ def design_industrial_composite_beam(
         V_rd_kN = (Av_mm2 * (fyd / math.sqrt(3))) / 1000.0
 
         # Deflection estimate with approximate composite inertia
-        n_modular = profile.Es_MPa / (9500.0 * ((fck + 8) / 10.0) ** (1.0 / 3.0))
+        # n = 2·E_a/E_cm: E_c,eff = E_cm/2 de §5.4.2.2(11) para cargas de corta y larga duración
+        # (la norma lo admite en edificios que no sean sobre todo de almacenamiento).
+        n_modular = 2.0 * profile.Es_MPa / (22000.0 * ((fck + 8) / 10.0) ** 0.3)
         A_c_equiv = (b_eff_mm * hc_mm) / n_modular
         d_c_center = profile.d_mm / 2.0 + hp_mm + hc_mm / 2.0
-        I_tr = profile.Ix_mm4 + A_c_equiv * (d_c_center ** 2)
+        I_tr = (profile.Ix_mm4
+                + profile.A_mm2 * A_c_equiv / (profile.A_mm2 + A_c_equiv) * d_c_center ** 2
+                + (b_eff_mm / n_modular) * hc_mm ** 3 / 12.0)
         I_eff = profile.Ix_mm4 + math.sqrt(min(1.0, eta_degree)) * (I_tr - profile.Ix_mm4)
 
-        delta_live = (5.0 * loads["w_live_N_mm"] * (L_span_mm ** 4)) / (384.0 * profile.Es_MPa * I_eff)
-        delta_total = (5.0 * loads["w_total_N_mm"] * (L_span_mm ** 4)) / (384.0 * profile.Es_MPa * I_eff)
+        k_w = 5.0 * L_span_mm ** 4 / (384.0 * profile.Es_MPa)
+        k_P = L_span_mm ** 3 / (48.0 * profile.Es_MPa)
+        w_steel = loads["w_steel_only_N_mm"]  # hormigón fresco sin apuntalar: lo lleva el perfil solo
+        delta_live = (k_w * loads["w_live_N_mm"] + k_P * loads["P_live_N"]) / I_eff
+        delta_total = (k_w * w_steel / profile.Ix_mm4
+                       + (k_w * (loads["w_total_N_mm"] - w_steel) + k_P * loads["P_total_N"]) / I_eff)
 
         delta_live_limit = L_span_mm / demand.live_deflection_limit_ratio
         delta_total_limit = L_span_mm / demand.total_deflection_limit_ratio
@@ -459,6 +493,10 @@ def design_industrial_composite_beam(
         dcr_delta_total = delta_total / delta_total_limit
 
         diagnostics: list[str] = []
+        if rib_missing:
+            diagnostics.append(
+                "NO VERIFICADO: falta StudConnectorSpec.rib_width_mm (b0). Con chapa nervada, EN 1994-1-1 "
+                "§6.6.4.2 reduce la resistencia del perno con k_t(b0); aquí solo se ha aplicado su tope k_t,max.")
         # Eurocode minimum degree of connection check (EN 1994-1-1 §6.6.1.2)
         # eta >= 1 - (355 / fy) * (0.75 - 0.03 * Le) >= 0.40
         eta_min = max(0.40, 1.0 - (355.0 / fy) * (0.75 - 0.03 * demand.span_m))
@@ -483,7 +521,7 @@ def design_industrial_composite_beam(
             "Flecha Total": dcr_delta_total,
         }
         gov_mode, gov_dcr = max(dcrs.items(), key=lambda kv: kv[1])
-        is_viable = all(v <= 1.0 for v in dcrs.values()) and (eta_degree >= eta_min)
+        is_viable = all(v <= 1.0 for v in dcrs.values()) and (eta_degree >= eta_min) and not rib_missing
 
         stud_spacing = (L_span_mm / 2.0) / max(1, studs_half)
 

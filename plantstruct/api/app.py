@@ -10,9 +10,6 @@ def create_router() -> Any:
     from ..tanks import (
         AnchorageInput, ShellBucklingInput, TankGeometry,
         check_anchorage, check_shell_buckling, housner_masses,
-        AnchorageJInput, check_anchorage_J, annulus_resisting_force_kN_m,
-        estimate_shell_and_roof_weight_kN,
-        ShellBucklingFullInput, check_shell_buckling_full,
     )
     from ..memos import TankMemoInput, render_tank_memo
 
@@ -90,70 +87,47 @@ def create_router() -> Any:
         verificacion de anclaje (J-ratio), pandeo del manto y memoria en
         markdown.
         """
-        # Geometria
-        g = TankGeometry(
-            D_m=payload.D, H_l_m=payload.H,
-            t_shell_mm=payload.t_shell,
-            rho_l_kg_m3=payload.liquid_density,
-        )
-
-        # Masas y periodos
-        masses = housner_masses(g, Sa_i=payload.Sa, Sa_c=payload.Ss)
-        # W_t = manto + techo estimados (no el líquido; hasta 2026-10-31 era 1,05·W_l)
-        W_tank = estimate_shell_and_roof_weight_kN(payload.D, payload.H * 1.05, payload.t_shell)
-        w_a = annulus_resisting_force_kN_m(payload.t_shell, 250.0, payload.H, 1.0, payload.D)
-
-        # Anclaje J-ratio
-        aj = check_anchorage_J(AnchorageJInput(
-            D_m=payload.D, M_rw_kNm=masses.M_overturn_kNm, W_t_kN=W_tank,
-            bolt_diameter_mm=payload.bolt_diameter_mm, w_a_kN_m=w_a,
-        ))
-
-        # Pandeo completo
-        bf = check_shell_buckling_full(ShellBucklingFullInput(
-            D_m=payload.D, H_shell_m=payload.H * 1.05,
-            H_liquid_m=payload.H, t_shell_mm=payload.t_shell,
-        ))
-
-        # Cortante basal SRSS (API 650 §E.6.1)
-        base_shear = masses.V_base_kN
-
-        # Memoria markdown
-        memo = render_tank_memo(TankMemoInput(
-            D_m=payload.D, H_l_m=payload.H,
-            H_shell_m=payload.H * 1.05,
-            t_shell_mm=payload.t_shell,
-            Sa_i_g=payload.Sa, Sa_c_g=payload.Ss,
-            n_bolts=payload.n_bolts,
-            bolt_diameter_mm=payload.bolt_diameter_mm,
-            rho_l_kg_m3=payload.liquid_density,
-        ))
+        # Una sola fuente de cálculo: la memoria. Antes se recalculaba aquí con G = 1 y sin compresión.
+        try:
+            memo = render_tank_memo(TankMemoInput(
+                D_m=payload.D, H_l_m=payload.H,
+                H_shell_m=payload.H * 1.05,
+                t_shell_mm=payload.t_shell,
+                Sa_i_g=payload.Sa, Sa_c_g=payload.Ss,
+                n_bolts=payload.n_bolts,
+                bolt_diameter_mm=payload.bolt_diameter_mm,
+                rho_l_kg_m3=payload.liquid_density,
+            ))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        m, aj, bf = memo.masses, memo.anchorage_J, memo.buckling_full
+        hoop = memo.hoop_seismic
 
         return {
             "masses": {
-                "m_i": masses.W_i_kN,
-                "m_c": masses.W_c_kN,
+                "m_i": m["W_i_kN"],
+                "m_c": m["W_c_kN"],
             },
             "periods": {
-                "T_i": masses.T_i_s,
-                "T_c": masses.T_c_s,
+                "T_i": m["T_i_s"],
+                "T_c": m["T_c_s"],
             },
-            "base_shear": base_shear,
-            "overturning_moment": masses.M_overturn_kNm,
+            "base_shear": m["V_base_kN"],
+            "overturning_moment": m["M_overturn_kNm"],
             "anchorage": {
-                "J": aj.J,
-                "N_bolts": aj.N_bolts_required,
-                "type": aj.anchorage_type,
-                "t_base_plate_mm": aj.t_base_plate_mm,
-                "L_anchor_mm": aj.L_anchor_mm,
+                "J": aj["J"],
+                "N_bolts": aj["N_bolts_required"],
+                "type": aj["anchorage_type"],
+                "t_base_plate_mm": aj["t_base_plate_mm"],
+                "L_anchor_mm": aj["L_anchor_mm"],
             },
             "buckling": {
-                "ratio": bf.DCR_interaction,
-                "status": "safe" if bf.is_safe else "unsafe",
-                "governing_mode": bf.governing_mode,
-                "DCR_axial": bf.DCR_axial,
-                "DCR_hoop": bf.DCR_hoop,
-                "alpha_diamond": bf.alpha_diamond,
+                "ratio": max(bf["DCR_interaction"], bf["DCR_axial_Fc"]),
+                "status": "safe" if bf["is_safe"] and hoop["DCR"] <= 1.0 else "unsafe",
+                "governing_mode": bf["governing_mode"],
+                "DCR_axial": max(bf["DCR_axial"], bf["DCR_axial_Fc"]),
+                "DCR_hoop": max(bf["DCR_hoop"], hoop["DCR"]),
+                "alpha_diamond": bf["alpha_diamond"],
             },
             "memo_md": memo.markdown,
         }

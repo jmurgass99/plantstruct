@@ -20,6 +20,8 @@ from .shell_buckling import (
     ShellBucklingFullInput,
     ShellBucklingFullResult,
     check_shell_buckling_full,
+    seismic_shell_compression_MPa,
+    seismic_hoop_stress,
 )
 from .shell_design import (
     ShellCourseResult,
@@ -37,5 +39,7 @@ __all__ = [
     "annulus_resisting_force_kN_m",
     "ShellBucklingInput", "ShellBucklingResult", "check_shell_buckling",
     "ShellBucklingFullInput", "ShellBucklingFullResult", "check_shell_buckling_full",
+    "seismic_shell_compression_MPa",
+    "seismic_hoop_stress",
     "ShellCourseResult", "shell_thickness_one_foot", "hoop_tension",
 ]

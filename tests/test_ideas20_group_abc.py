@@ -17,8 +17,11 @@ def test_bases_columna_codigo_invalido():
 
 def test_bases_columna_excentrico():
     from plantstruct.bases_columna import BaseColumnaInput, disenar_base
-    res = disenar_base(BaseColumnaInput(P_kN=500, M_kNm=300, code="EU"))
+    res = disenar_base(BaseColumnaInput(P_kN=500, M_kNm=300, code="EU", N_mm=600, B_mm=600))
     assert res.Tu_anchor_kN > 0
+    # La placa minima (350 x 300 mm) no equilibra e = 600 mm: se dice, no se inventa T.
+    minima = disenar_base(BaseColumnaInput(P_kN=500, M_kNm=300, code="EU"))
+    assert minima.bearing_ok is False and minima.Tu_anchor_kN is None and minima.cumple is False
 
 
 def test_pipe_rack():

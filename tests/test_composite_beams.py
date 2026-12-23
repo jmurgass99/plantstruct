@@ -154,7 +154,8 @@ class TestEurocodeCompositeMezzanineDesign:
             standard="EUROCODE_4",
         )
 
-        res = design_industrial_composite_beam(demand, standard_ipe_beam)
+        res = design_industrial_composite_beam(
+            demand, standard_ipe_beam, stud_spec=StudConnectorSpec(rib_width_mm=100.0))
         assert res.standard_used == "Eurocódigo 4 (EN 1994-1-1)"
         assert res.is_viable is True
         assert res.dcr_flexure_composite <= 1.0

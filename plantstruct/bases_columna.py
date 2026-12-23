@@ -95,6 +95,10 @@ class BaseColumnaInput:
     lambda_a: float = 1.0              # §17.2.4: 1.0 hormigon de peso normal
     futa_MPa: float | None = None
     Ase_N_mm2: float | None = None
+    # Dimensiones reales de la placa. None = minimo por contorno y por axil; con momento
+    # ese minimo puede no bastar y entonces hay que dar una placa mayor.
+    N_mm: float | None = None
+    B_mm: float | None = None
 
 
 # Dimensiones de la llave de cortante: NO se dimensionan, son constantes del
@@ -511,6 +515,10 @@ class BaseColumnaResult:
     code: str
     verification_status: str
     notes: tuple[str, ...] = ()
+    fp_MPa: float | None = None       # presion del bloque sobre el hormigon
+    fp_max_MPa: float | None = None   # phi_c·0,85·f'c
+    Y_mm: float | None = None         # longitud del bloque comprimido
+    bearing_ok: bool | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -537,11 +545,38 @@ class BaseColumnaResult:
             },
             "anchor_tension": self.anchor_tension.to_dict(),
             "reactions": self.reactions,
+            "fp_MPa": _round_or_none(self.fp_MPa, 3),
+            "fp_max_MPa": _round_or_none(self.fp_max_MPa, 3),
+            "Y_mm": _round_or_none(self.Y_mm, 1),
+            "bearing_ok": self.bearing_ok,
             "cumple": self.cumple,
             "verification_status": self.verification_status,
             "notes": list(self.notes),
             "code": self.code,
         }
+
+
+def _anclajes_sin_demanda(motivo: str) -> AnchorTensionResult:
+    """Anclajes NO VERIFICADOS porque la demanda Tu no esta definida."""
+    return AnchorTensionResult(
+        Tu_kN=None,
+        steel_capacity_kN=None,
+        steel_capacity_design_kN=None,
+        concrete_breakout_kN=None,
+        concrete_breakout_design_kN=None,
+        concrete_breakout_status=CALC_NO_CALCULADO,
+        pullout_kN=None,
+        pullout_design_kN=None,
+        pullout_status=CALC_NO_CALCULADO,
+        side_face_blowout_kN=None,
+        side_face_blowout_design_kN=None,
+        side_face_blowout_status=CALC_NO_CALCULADO,
+        governing_mode=None,
+        governing_capacity_kN=None,
+        is_ok=None,
+        missing_inputs=(motivo,),
+        notes=("Sin demanda Tu derivada no se comprueba ningun modo de §17.6.",),
+    )
 
 
 def disenar_base(inp: BaseColumnaInput) -> BaseColumnaResult:
@@ -565,31 +600,56 @@ def disenar_base(inp: BaseColumnaInput) -> BaseColumnaResult:
     P_comp = inp.P_kN
     A_req = P_comp * 1000.0 / fp_max
     side = sqrt(A_req)
-    N = max(side, inp.d_mm + 100.0)
-    B = max(side, inp.bf_mm + 100.0)
+    N = inp.N_mm if inp.N_mm is not None else max(side, inp.d_mm + 100.0)
+    B = inp.B_mm if inp.B_mm is not None else max(side, inp.bf_mm + 100.0)
+    if N < inp.d_mm or B < inp.bf_mm:
+        raise ValueError(f"La placa ({N:g} x {B:g} mm) no cubre la columna ({inp.d_mm:g} x {inp.bf_mm:g} mm)")
     e_mm = abs(inp.M_kNm) * 1000.0 / P_comp
 
-    # Caso pequeña vs gran excentricidad (Salmon & Johnson §14)
-    if e_mm <= N / 6.0:
-        fp = (P_comp * 1000.0 / (N * B)) + (6.0 * abs(inp.M_kNm) * 1e6 / (B * (N ** 2)))
-        m = (N - 0.95 * inp.d_mm) / 2.0
-        n = (B - 0.80 * inp.bf_mm) / 2.0
-        l_crit = max(m, n, 1.0)
-        t = l_crit * sqrt(2.0 * fp / (0.90 * inp.fy_MPa))
-        Tu = 0.0
+    # Bloque rectangular de AISC DG1 §3.3-3.4, con los pernos a 50 mm del borde:
+    #   e <= e_crit = N/2 - P/(2q):  Y = N - 2e,  f_p = P/(B·Y),  T = 0
+    #   e >  e_crit:  f_p = f_p,max;  T·f + q·Y·(N/2 - Y/2) = M  y  q·Y = P + T
+    # Hasta 0.2.1 se tomaba T = M/(N - 100) - P/2, que no equilibra el bloque, y no se
+    # comparaba la presion con f_p,max cuando habia momento.
+    P_N = P_comp * 1000.0
+    q = fp_max * B                      # N/mm
+    f = N / 2.0 - 50.0
+    e_crit = N / 2.0 - P_N / (2.0 * q)
+    fp: float | None
+    Y: float | None
+    if P_N > q * N * (1.0 + 1e-9):      # ni con toda la placa comprimida
+        fp, Y, Tu, bearing_ok = P_N / (B * N), N, 0.0, False
+    elif e_mm <= max(e_crit, 0.0) + 1e-9:
+        Y = N - 2.0 * e_mm
+        fp, Tu, bearing_ok = P_N / (B * Y), 0.0, True
     else:
-        # Gran excentricidad - tensión en anclajes
-        lever_arm = max(N - 100.0, 50.0)
-        Tu = max(abs(inp.M_kNm) * 1000.0 / lever_arm - P_comp / 2.0, 0.0)
-        m = (N - 0.95 * inp.d_mm) / 2.0
-        n = (B - 0.80 * inp.bf_mm) / 2.0
-        l_crit = max(m, n, 1.0)
-        t = l_crit * sqrt(2.0 * fp_max / (0.90 * inp.fy_MPa))
+        disc = (f + N / 2.0) ** 2 - 2.0 * P_N * (e_mm + f) / q
+        if disc >= 0.0:
+            Y = (f + N / 2.0) - sqrt(disc)
+            fp, Tu, bearing_ok = fp_max, max(q * Y - P_N, 0.0) / 1000.0, True
+        else:
+            # No existe equilibrio con esta placa: ni Y ni T estan definidos.
+            fp, Y, Tu, bearing_ok = None, None, None, False
+
+    m = (N - 0.95 * inp.d_mm) / 2.0
+    n = (B - 0.80 * inp.bf_mm) / 2.0
+    l_crit = max(m, n, 1.0)
+    # Espesor del lado comprimido: elastico (Salmon & Johnson) si e <= N/6, y f_p,max si no.
+    fp_plate = fp_max
+    if e_mm <= N / 6.0:
+        fp_plate = max(P_N / (N * B) + 6.0 * abs(inp.M_kNm) * 1e6 / (B * N ** 2), fp or fp_max)
+    t = l_crit * sqrt(2.0 * fp_plate / (0.90 * inp.fy_MPa))
+    if Tu:
+        # Lado traccionado (DG1 §3.4): voladizo del perno al borde del ala (sin restar t_f/2).
+        x = max(f - inp.d_mm / 2.0, 0.0)
+        t = max(t, sqrt(4.0 * Tu * 1000.0 * x / (0.90 * B * inp.fy_MPa)))
 
     # Capacidad de los anclajes a traccion: TODOS los modos de ACI 318-19 §17.6,
     # no solo la fluencia del acero. ``is_ok`` es None (nunca True) si falta
     # geometria para los modos del hormigon.
-    anchor_tension = _comprobar_anclajes_traccion(inp, Tu)
+    anchor_tension = (_comprobar_anclajes_traccion(inp, Tu) if Tu is not None
+                      else _anclajes_sin_demanda(
+                          "Tu_kN (la placa no equilibra P y M: aumente N_mm o B_mm)"))
     anchors_ok = anchor_tension.is_ok
 
     # Llave de cortante (Shear Lug) - AISC Design Guide 1 / Salmon & Johnson
@@ -637,10 +697,15 @@ def disenar_base(inp: BaseColumnaInput) -> BaseColumnaResult:
     reactions = {"P_kN": inp.P_kN, "V_kN": inp.V_kN, "M_kNm": inp.M_kNm}
     # anchors_ok es None cuando los modos del hormigon no se han podido calcular:
     # ``is True`` impide que la ausencia se lea como un aprobado.
-    cumple = (anchors_ok is True) and (t > 0) and lug_ok
+    cumple = (anchors_ok is True) and bearing_ok and (t > 0) and lug_ok
     status = STATUS_VERIFICADO if anchors_ok is not None else STATUS_NO_VERIFICADO
 
     notes = list(anchor_tension.notes)
+    if not bearing_ok:
+        notes.append(
+            f"APLASTAMIENTO: una placa de {N:.0f} x {B:.0f} mm no equilibra P = {P_comp:g} kN y "
+            f"M = {abs(inp.M_kNm):g} kN*m sin superar f_p,max = {fp_max:.2f} MPa. Aumente N_mm o B_mm."
+        )
     if lug_req:
         notes.append(LUG_DIMS_SOURCE)
 
@@ -657,6 +722,7 @@ def disenar_base(inp: BaseColumnaInput) -> BaseColumnaResult:
         code=inp.code,
         verification_status=status,
         notes=tuple(notes),
+        fp_MPa=fp, fp_max_MPa=fp_max, Y_mm=Y, bearing_ok=bearing_ok,
     )
 
 
@@ -698,25 +764,7 @@ def _resultado_levantamiento(inp: BaseColumnaInput) -> BaseColumnaResult:
         "N_mm y B_mm son el MINIMO geometrico por contorno de columna "
         "(d+100, bf+100), no un dimensionamiento por aplastamiento.",
     )
-    anchor_tension = AnchorTensionResult(
-        Tu_kN=None,
-        steel_capacity_kN=None,
-        steel_capacity_design_kN=None,
-        concrete_breakout_kN=None,
-        concrete_breakout_design_kN=None,
-        concrete_breakout_status=CALC_NO_CALCULADO,
-        pullout_kN=None,
-        pullout_design_kN=None,
-        pullout_status=CALC_NO_CALCULADO,
-        side_face_blowout_kN=None,
-        side_face_blowout_design_kN=None,
-        side_face_blowout_status=CALC_NO_CALCULADO,
-        governing_mode=None,
-        governing_capacity_kN=None,
-        is_ok=None,
-        missing_inputs=("Tu_kN (demanda de traccion bajo levantamiento)",),
-        notes=("Sin demanda Tu derivada no se comprueba ningun modo de §17.6.",),
-    )
+    anchor_tension = _anclajes_sin_demanda("Tu_kN (demanda de traccion bajo levantamiento)")
     shear_lug_res = ShearLugResult(
         required=V_demand > 0.0,
         shear_demand_kN=V_demand,
