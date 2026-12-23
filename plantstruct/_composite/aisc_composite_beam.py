@@ -428,6 +428,9 @@ def verify_aisc_composite_beam(
     live_deflection_limit_ratio: float = 360.0,  # L / 360
     total_deflection_limit_ratio: float = 240.0, # L / 240
     units: dict[str, str] | None = None,
+    w_steel_only_N_per_mm: float = 0.0,
+    P_live_N: float = 0.0,
+    P_total_N: float = 0.0,
 ) -> AISCCompositeVerificationResult:
     """Full engineering verification of a composite beam per AISC 360-16 (LRFD).
 
@@ -440,6 +443,8 @@ def verify_aisc_composite_beam(
     6. Vertical shear strength phi_Vn (§I4.1 / §G2.1)
     7. SLS Live and total load deflections using I_eff (Commentary §I3.2)
     """
+    # Flechas: ``w_steel_only_N_per_mm`` es la parte de ``w_total_N_per_mm`` que carga el perfil
+    # solo (hormigon fresco sin apuntalar); ``P_*_N`` son puntuales en centro de vano.
     diagnostics: list[str] = []
 
     # 1. Effective width
@@ -531,8 +536,9 @@ def verify_aisc_composite_beam(
     # w in N/mm, L in mm, E in MPa (N/mm^2), I in mm^4 -> delta in mm
     delta_live = 0.0
     dcr_delta_live = 0.0
-    if w_live_N_per_mm > 0.0:
-        delta_live = (5.0 * w_live_N_per_mm * (L_span_mm ** 4)) / (384.0 * section.Es_MPa * I_eff)
+    if w_live_N_per_mm > 0.0 or P_live_N > 0.0:
+        delta_live = ((5.0 * w_live_N_per_mm * (L_span_mm ** 4)) / (384.0 * section.Es_MPa * I_eff)
+                      + P_live_N * L_span_mm ** 3 / (48.0 * section.Es_MPa * I_eff))
         delta_live_limit = L_span_mm / live_deflection_limit_ratio
         dcr_delta_live = delta_live / delta_live_limit
         if dcr_delta_live > 1.0:
@@ -540,8 +546,13 @@ def verify_aisc_composite_beam(
 
     delta_total = 0.0
     dcr_delta_total = 0.0
-    if w_total_N_per_mm > 0.0:
-        delta_total = (5.0 * w_total_N_per_mm * (L_span_mm ** 4)) / (384.0 * section.Es_MPa * I_eff)
+    if w_total_N_per_mm > 0.0 or P_total_N > 0.0:
+        delta_total = (
+            5.0 * L_span_mm ** 4 / (384.0 * section.Es_MPa)
+            * (w_steel_only_N_per_mm / section.Ix_mm4
+               + (w_total_N_per_mm - w_steel_only_N_per_mm) / I_eff)
+            + P_total_N * L_span_mm ** 3 / (48.0 * section.Es_MPa * I_eff)
+        )
         delta_total_limit = L_span_mm / total_deflection_limit_ratio
         dcr_delta_total = delta_total / delta_total_limit
         if dcr_delta_total > 1.0:

@@ -2,7 +2,9 @@
 
 Pilar HEB 300 con P = 600 kN, V = 180 kN y M = 85 kN·m sobre hormigón f'c = 25 MPa con
 μ = 0,20 (lámina de neopreno o lechada pobre): la fricción 0,2·600 = 120 kN no cubre los
-180 kN y el módulo exige llave. Es el caso del test golden del paquete.
+180 kN y el módulo exige llave. Es el caso del test golden del paquete. La
+excentricidad (142 mm) supera e_crit = 128 mm, así que los pernos traccionan unos 42 kN y hay que
+dar la geometría del anclaje para obtener veredicto.
 
 La llave tiene ancho atado a la placa y altura 75 mm y espesor 25 mm FIJOS del módulo (no se
 dimensionan: `dims_source` lo repite en el resultado); se comprueban aplastamiento del
@@ -17,7 +19,8 @@ from plantstruct.bases_columna import BaseColumnaInput, disenar_base
 def main() -> None:
     for mu in (0.20, 0.40):
         r = disenar_base(BaseColumnaInput(P_kN=600.0, V_kN=180.0, M_kNm=85.0, bf_mm=200.0, d_mm=300.0,
-                                          fy_MPa=250.0, fc_MPa=25.0, fyb_MPa=420.0, n_anchors=4, db_anchor_mm=25.0, mu_friction=mu))
+                                          fy_MPa=250.0, fc_MPa=25.0, fyb_MPa=420.0, n_anchors=4, db_anchor_mm=25.0, mu_friction=mu,
+                                          hef_mm=300.0, ca1_mm=1000.0, ca2_mm=1000.0, s_anchor_mm=300.0, Abrg_mm2=2000.0))
         s = r.shear_lug
         print(f"μ = {mu:.2f}: fricción μ·P = {s.shear_friction_capacity_kN:.0f} kN frente a V = {s.shear_demand_kN:.0f} kN → llave requerida: {s.required}")
         if s.required:

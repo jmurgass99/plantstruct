@@ -21,6 +21,8 @@ from ..tanks import (
     estimate_shell_and_roof_weight_kN,
     ShellBucklingFullInput, check_shell_buckling_full,
 )
+from ..tanks.api650 import GAMMA_STEEL_KN_M3
+from ..tanks.shell_buckling import seismic_shell_compression_MPa
 from ..tanks.shell_design import shell_thickness_one_foot
 
 
@@ -35,11 +37,14 @@ class TankMemoInput:
     W_tank_kN: float | None = None
     n_bolts: int = 24
     bolt_diameter_mm: float = 25.4
-    rho_l_kg_m3: float = 1000.0
-    liquid_G: float = 1.0          # gravedad específica del líquido
+    # rho y G son el mismo dato: basta uno (agua si no se da ninguno). Hasta 0.2.1 eran
+    # independientes y un líquido de 1800 kg/m³ se dimensionaba a espesor con G = 1.
+    rho_l_kg_m3: float | None = None
+    liquid_G: float | None = None
     t_annulus_mm: float | None = None   # anillo de fondo para w_a (§E.6.2.1.1.1); None = t_shell
     Fy_annulus_MPa: float = 250.0
     A_v: float = 0.0               # coeficiente de aceleración vertical (§E.6.1.3)
+    Fy_shell_MPa: float = 250.0    # límite elástico del manto para F_C (§E.6.2.2.3)
 
 
 @dataclass(frozen=True)
@@ -65,11 +70,29 @@ class TankMemoResult:
         }
 
 
+def _densidad(inp: TankMemoInput) -> tuple[float, float]:
+    """Devuelve (rho [kg/m³], G) coherentes; se niega si los dos datos se contradicen."""
+    rho, G = inp.rho_l_kg_m3, inp.liquid_G
+    if rho is None and G is None:
+        return 1000.0, 1.0
+    if rho is None:
+        return 1000.0 * G, G
+    if G is None:
+        return rho, rho / 1000.0
+    if abs(rho / 1000.0 - G) > 0.01 * G:
+        raise ValueError(
+            f"rho_l_kg_m3={rho:g} y liquid_G={G:g} se contradicen: describen el mismo líquido "
+            "(G = rho/1000). Dé solo uno."
+        )
+    return rho, G
+
+
 def render_tank_memo(inp: TankMemoInput) -> TankMemoResult:
+    rho_l, liquid_G = _densidad(inp)
+    gamma_l = 9.81 * liquid_G  # misma g que usa shell_buckling para deducir G
     g = TankGeometry(D_m=inp.D_m, H_l_m=inp.H_l_m,
                      t_shell_mm=inp.t_shell_mm,
-                     rho_l_kg_m3=inp.rho_l_kg_m3)
-    m = housner_masses(g, Sa_i=inp.Sa_i_g, Sa_c=inp.Sa_c_g)
+                     rho_l_kg_m3=rho_l)
     # W_t = peso de manto + techo (§E.6.2.1.1.1). Hasta 2026-10-31 se tomaba
     # 1,05·W_liquido: el líquido no resiste el levantamiento (solo el anillo w_a)
     # y con él el uplift salía siempre nulo.
@@ -79,8 +102,19 @@ def render_tank_memo(inp: TankMemoInput) -> TankMemoResult:
     else:
         W_tank = estimate_shell_and_roof_weight_kN(inp.D_m, inp.H_shell_m, inp.t_shell_mm)
         W_tank_source = "estimado: manto de t_shell + techo plano de 5 mm, acero 78,5 kN/m3"
+    # Manto y techo entran en el vuelco y el cortante (§E.6.1.5). Si solo se conoce el peso
+    # total, se reparte en la proporción de la estimación geométrica.
+    W_est = estimate_shell_and_roof_weight_kN(inp.D_m, inp.H_shell_m, inp.t_shell_mm)
+    W_manto = pi * inp.D_m * inp.H_shell_m * inp.t_shell_mm / 1000.0 * GAMMA_STEEL_KN_M3
+    W_s = W_tank * W_manto / W_est
+    m = housner_masses(g, Sa_i=inp.Sa_i_g, Sa_c=inp.Sa_c_g,
+                       W_s_kN=W_s, X_s_m=inp.H_shell_m / 2.0,
+                       W_r_kN=W_tank - W_s, X_r_m=inp.H_shell_m)
+    # La memoria siempre lleva pernos (n_bolts >= 4): se usa la expresión de tanque anclado.
+    sigma_c = seismic_shell_compression_MPa(
+        inp.D_m, inp.t_shell_mm, W_tank, m.M_overturn_kNm, inp.A_v)
     t_a = inp.t_annulus_mm if inp.t_annulus_mm is not None else inp.t_shell_mm
-    G_e = inp.liquid_G * (1.0 - 0.4 * inp.A_v)
+    G_e = liquid_G * (1.0 - 0.4 * inp.A_v)
     w_a = annulus_resisting_force_kN_m(t_a, inp.Fy_annulus_MPa, inp.H_l_m, G_e, inp.D_m)
 
     # --- Anclaje básico ---
@@ -93,6 +127,7 @@ def render_tank_memo(inp: TankMemoInput) -> TankMemoResult:
     b = check_shell_buckling(ShellBucklingInput(
         D_m=inp.D_m, H_shell_m=inp.H_shell_m, H_liquid_m=inp.H_l_m,
         t_shell_mm=inp.t_shell_mm,
+        sigma_axial_imposed_MPa=sigma_c, gamma_l_kN_m3=gamma_l,
     ))
 
     # --- J-ratio (API 650 §E.6.2) ---
@@ -105,12 +140,15 @@ def render_tank_memo(inp: TankMemoInput) -> TankMemoResult:
     bf = check_shell_buckling_full(ShellBucklingFullInput(
         D_m=inp.D_m, H_shell_m=inp.H_shell_m, H_liquid_m=inp.H_l_m,
         t_shell_mm=inp.t_shell_mm,
+        sigma_axial_imposed_MPa=sigma_c, gamma_l_kN_m3=gamma_l,
+        Fy_MPa=inp.Fy_shell_MPa,
     ))
+    pandeo_ok = b.is_safe and bf.is_safe
 
     # --- Espesor por hidrostática (API 650 §5.6 — 1-Foot Method) ---
     try:
         sc = shell_thickness_one_foot(
-            D_m=inp.D_m, H_m=inp.H_l_m, G=inp.liquid_G,
+            D_m=inp.D_m, H_m=inp.H_l_m, G=liquid_G,
         )
         shell_thick_dict = {
             "t_design_mm": sc.t_design_mm,
@@ -213,7 +251,9 @@ def render_tank_memo(inp: TankMemoInput) -> TankMemoResult:
         "\n## Paso 4 — Pandeo del manto y traccion anular\n"
         f"- sigma_hoop = {b.sigma_hoop_demand_MPa:.1f} MPa "
         f"(admisible S_d = {b.sigma_hoop_allowable_MPa:.1f} MPa; traccion, no pandeo)\n"
-        f"- DCR_axial = {b.DCR_axial:.3f}\n"
+        f"- sigma_c = {b.sigma_axial_demand_MPa:.1f} MPa (peso + vuelco sismico, API 650 E.6.2.2, tanque anclado)\n"
+        f"- F_C = {bf.Fc_api650_e6223_MPa:.1f} MPa (E.6.2.2.3) -> DCR = {bf.DCR_axial_Fc:.3f}\n"
+        f"- DCR_axial (alpha*E*t/R) = {b.DCR_axial:.3f}\n"
         f"- DCR_hoop (traccion anular) = {b.DCR_hoop:.3f}\n"
         f"- DCR_interaction = {b.DCR_interaction:.3f}\n"
         f"- Rotter alpha_diamond = {bf.alpha_diamond:.3f}\n"
@@ -226,14 +266,14 @@ def render_tank_memo(inp: TankMemoInput) -> TankMemoResult:
     # veredicto global NO puede ser CUMPLE. Y «NO CALCULADO» no es «NO CUMPLE»:
     # los dos son desfavorables, pero le dicen cosas distintas al que lee la
     # memoria -- uno manda a redimensionar, el otro a usar otro metodo.
-    is_safe = a.is_safe and b.is_safe and (t_check_ok is True)
+    is_safe = a.is_safe and pandeo_ok and (t_check_ok is True)
     _espesor = ("NO CALCULADO" if t_check_ok is None
                 else ("OK" if t_check_ok else "NO CUMPLE"))
     md_sections.append(
         "\n## Resultado\n"
         f"- Espesor: {_espesor}\n"
         f"- Anclajes: {'OK' if a.is_safe else 'NO CUMPLE'}\n"
-        f"- Pandeo: {'OK' if b.is_safe else 'NO CUMPLE'}\n"
+        f"- Pandeo: {'OK' if pandeo_ok else 'NO CUMPLE'}\n"
         f"- **VERIFICACION GLOBAL: {'CUMPLE' if is_safe else 'NO CUMPLE'}**\n"
     )
 

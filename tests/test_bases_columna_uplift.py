@@ -84,7 +84,10 @@ def test_d5_p_cero_tambien_es_ausencia_de_compresion():
 def test_d5_compresion_sigue_verificandose_normalmente():
     """La rama de compresion no cambia de estado: sigue produciendo un veredicto."""
     res = disenar_base(BaseColumnaInput(P_kN=600.0, V_kN=180.0, M_kNm=85.0,
-                                        d_mm=300.0, mu_friction=0.20, code="US"))
+                                        d_mm=300.0, mu_friction=0.20, code="US",
+                                        # e = 141.7 mm > e_crit = 127.6 mm: hay traccion y hace falta el anclaje
+                                        hef_mm=300.0, ca1_mm=1000.0, ca2_mm=1000.0,
+                                        s_anchor_mm=300.0, Abrg_mm2=2000.0))
     assert res.verification_status == "VERIFICADO"
     assert res.t_mm is not None and res.t_mm > 0.0
     assert res.shear_lug.shear_friction_capacity_kN == pytest.approx(120.0)

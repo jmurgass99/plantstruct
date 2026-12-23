@@ -83,6 +83,23 @@ def api650_allowable_shell_buckling_stress_fc(
     return min(fc, 0.5 * Fy_MPa)
 
 
+def seismic_shell_compression_MPa(
+    D_m: float, t_mm: float, W_t_kN: float, M_rw_kNm: float, A_v: float = 0.0,
+) -> float:
+    """Compresión longitudinal máxima en la base del manto de un tanque ANCLADO (API 650 §E.6.2.2).
+
+        sigma_c = [w_t·(1 + 0,4·A_v) + 1,273·M_rw/D²] / t_s
+
+    Es la estática de un tubo delgado: P/(pi·D·t) + M/(pi·D²·t/4), con 4/pi = 1,273. NO vale
+    para tanques autoanclados con J > 0,785, donde el fondo se levanta y la compresión es mayor.
+    """
+    _validar_geometria(D_m, t_mm, "seismic_shell_compression_MPa")
+    if W_t_kN < 0 or M_rw_kNm < 0 or A_v < 0:
+        raise ValueError("W_t, M_rw y A_v deben ser >= 0")
+    w_t = W_t_kN / (math.pi * D_m)
+    return (w_t * (1.0 + 0.4 * A_v) + 4.0 * M_rw_kNm / (math.pi * D_m ** 2)) / t_mm
+
+
 def check_shell_buckling(inp: ShellBucklingInput,
                           alpha_imperfection: float = 0.6
                           ) -> ShellBucklingResult:
@@ -157,6 +174,7 @@ class ShellBucklingFullResult:
 
     axial_basis: str = "API650_alpha_imperfection"
     Fc_api650_e6223_MPa: float | None = None
+    DCR_axial_Fc: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -179,6 +197,7 @@ class ShellBucklingFullResult:
         }
         if self.Fc_api650_e6223_MPa is not None:
             d["Fc_api650_e6223_MPa"] = self.Fc_api650_e6223_MPa
+            d["DCR_axial_Fc"] = self.DCR_axial_Fc
         return d
 
 
@@ -242,8 +261,16 @@ def check_shell_buckling_full(inp: ShellBucklingFullInput
     else:
         governing = "bending"
 
+    # F_C (§E.6.2.2.3) es el admisible de la norma y suele ser bastante menor que
+    # alpha·E·t/R: si se conoce Fy, entra en el veredicto, con toda la compresión
+    # longitudinal (axial + flexión).
+    DCR_axial_Fc = (sigma_axial + abs(sigma_bending)) / fc_e6223 if fc_e6223 else None
+    if DCR_axial_Fc is not None and DCR_axial_Fc > max(dcr_max, DCR_interaction):
+        governing = "axial_Fc_E6223"
+
     is_safe = (DCR_axial <= 1.0 and DCR_hoop <= 1.0
-               and DCR_bending <= 1.0 and DCR_interaction <= 1.0)
+               and DCR_bending <= 1.0 and DCR_interaction <= 1.0
+               and (DCR_axial_Fc is None or DCR_axial_Fc <= 1.0))
 
     return ShellBucklingFullResult(
         sigma_axial_demand_MPa=sigma_axial,
@@ -262,6 +289,7 @@ def check_shell_buckling_full(inp: ShellBucklingFullInput
         is_safe=is_safe,
         governing_mode=governing,
         Fc_api650_e6223_MPa=fc_e6223,
+        DCR_axial_Fc=DCR_axial_Fc,
     )
 
 
@@ -269,4 +297,5 @@ __all__ = [
     "ShellBucklingInput", "ShellBucklingResult", "check_shell_buckling",
     "ShellBucklingFullInput", "ShellBucklingFullResult", "check_shell_buckling_full",
     "api650_allowable_shell_buckling_stress_fc",
+    "seismic_shell_compression_MPa",
 ]
