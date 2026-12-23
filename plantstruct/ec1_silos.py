@@ -2,8 +2,7 @@
 
 Implementa presiones de llenado (Janssen, §5.2), clasificación de
 esbeltez (§1.5.31-33), factores de descarga Ch/Cw (§5.3, Tablas 5.2/5.3),
-carga parcheada asimétrica (§5.2.4) y presiones de flow funnel
-(§5.2.3 / Anexo G) para silos esbeltos.
+carga de parche de llenado (§5.2.1.2). No cubre la descarga excéntrica (§5.2.4).
 
 Las variables siguen la notación de EN 1991-4:
 - ``gamma`` : peso específico del sólido a granel γ [kN/m³].
@@ -14,7 +13,8 @@ Las variables siguen la notación de EN 1991-4:
 """
 from __future__ import annotations
 
-from math import exp, pi
+import warnings
+from math import exp
 from typing import Literal
 
 Slenderness = Literal["slender", "intermediate", "squat", "retaining"]
@@ -121,8 +121,22 @@ def discharge_pressure_factors(slenderness: Slenderness) -> tuple[float, float]:
 
 
 # ---------------------------------------------------------------------------
-# §5.2.4 — Carga parcheada asimétrica
+# §5.2.1.2 — Carga de parche de llenado
 # ---------------------------------------------------------------------------
+def patch_load_coefficient(h_c: float, d_c: float, C_op: float = 0.5, e_f: float = 0.0) -> float:
+    """Coeficiente de la carga de parche de LLENADO, EN 1991-4 ecs. (5.9) y (5.10).
+
+        C_pf = 0,21·C_op·(1 + 2·E²)·(1 − exp[−1,5·(h_c/d_c − 1)]) >= 0,   E = 2·e_f/d_c
+
+    ``C_op`` depende del sólido (Tabla E.1). La carga de parche de DESCARGA (§5.2.2.2) es mayor
+    y no está implementada.
+    """
+    if h_c <= 0 or d_c <= 0 or C_op <= 0 or e_f < 0:
+        raise ValueError("h_c, d_c, C_op > 0 y e_f >= 0")
+    E = 2.0 * e_f / d_c
+    return max(0.21 * C_op * (1.0 + 2.0 * E * E) * (1.0 - exp(-1.5 * (h_c / d_c - 1.0))), 0.0)
+
+
 def patch_load(
     z: float,
     d_c: float,
@@ -130,35 +144,38 @@ def patch_load(
     gamma: float | None = None,
     K: float | None = None,
     z_o: float | None = None,
+    h_c: float | None = None,
+    C_op: float = 0.5,
+    e_f: float = 0.0,
 ) -> tuple[float, float]:
-    """Carga parcheada de llenado p_pf (EN 1991-4 §5.2.4).
+    """Amplitudes (+, −) de la carga de parche de llenado p_pf = C_pf·p_hf (EN 1991-4 §5.2.1.2).
 
-    Genera dos cargas parcheadas opuestas (signo + / signo −) sobre
-    una banda axial de altura ``s = π·d_c/16`` (≈ 0.2·d_c).
-    Para silos esbeltos clase 2 se adopta:
-
-        p_pf =  C_pf · γ · K · z_o · (1 - exp(-z/z_o)) · 0.21
-        p_pf,opuesto = - p_pf
-
-    con C_pf = 0.5 (slender), 0.21 (intermediate), 0 (squat).
-    El resultado son las dos amplitudes (+, −) en kPa sobre la pared.
+    Actúa en una banda de altura s = pi·d_c/16 y varía como cos(theta) en silos metálicos de
+    pared delgada, de ahí el signo opuesto. Sin ``h_c`` se toma la cota superior de C_pf de la
+    clase de esbeltez. Sin ``gamma``, ``K`` y ``z_o`` devuelve el coeficiente adimensional.
     """
     if z < 0 or d_c <= 0:
         raise ValueError("z>=0 y d_c>0")
-    coef = {"slender": 0.5, "intermediate": 0.21, "squat": 0.0, "retaining": 0.0}
-    c_pf = coef[slenderness]
+    if slenderness not in ("slender", "intermediate", "squat", "retaining"):
+        raise ValueError(f"Clase desconocida: {slenderness!r}")
+    if h_c is not None and silo_slenderness_class(h_c, d_c) != slenderness:
+        raise ValueError(f"h_c/d_c = {h_c / d_c:.2f} no corresponde a la clase {slenderness!r}")
+    if slenderness in ("squat", "retaining"):
+        c_pf = 0.0
+    else:
+        cota = 2.0 * d_c if slenderness == "intermediate" else 1e3 * d_c
+        c_pf = patch_load_coefficient(h_c if h_c is not None else cota, d_c, C_op, e_f)
     if gamma is None or K is None or z_o is None:
         amp = c_pf
     else:
         if gamma <= 0 or K <= 0 or z_o <= 0:
             raise ValueError("gamma, K, z_o deben ser > 0")
-        p_ho = gamma * K * z_o * (1.0 - exp(-z / z_o))
-        amp = c_pf * p_ho * 0.21
+        amp = c_pf * gamma * K * z_o * (1.0 - exp(-z / z_o))
     return (+amp, -amp)
 
 
 # ---------------------------------------------------------------------------
-# §5.2.3 / Anexo G — Flow funnel en silos esbeltos
+# Flow funnel (sin fuente)
 # ---------------------------------------------------------------------------
 def flow_pressure_funnel(
     z: float,
@@ -168,16 +185,15 @@ def flow_pressure_funnel(
     mu: float,
     K: float,
 ) -> float:
-    """Presión horizontal en el flow funnel (EN 1991-4 Anexo G).
+    """Presión horizontal p_hf·(1 − 0,1·exp(−z/z_o)). SIN FUENTE: no usar en proyecto.
 
-    Para silos esbeltos en descarga másica, el canal de flujo
-    reduce la presión sobre la pared en su interior::
-
-        p_hce(z) = p_hf(z) · (1 - G·exp(-z/z_o))
-
-    con ``G = 0.1`` (Anexo G, ec. G.7) valor recomendado para sólidos
-    de fricción media. Devuelve la presión horizontal corregida [kPa].
+    No se ha encontrado esta expresión en EN 1991-4 ni en la bibliografía consultada. Además
+    reduce la presión, mientras que en una descarga excéntrica la pared junto al canal de flujo
+    recibe más presión que en llenado (§5.2.4). Se conserva por compatibilidad y avisa.
     """
+    warnings.warn(
+        "flow_pressure_funnel usa una expresion sin fuente en EN 1991-4 y no cubre la descarga "
+        "excentrica de §5.2.4; no la use en proyecto.", UserWarning, stacklevel=2)
     cls = silo_slenderness_class(h_c, d_c)
     if cls != "slender":
         # Sólo aplica plenamente a silos esbeltos.
@@ -193,5 +209,6 @@ __all__ = [
     "silo_slenderness_class",
     "discharge_pressure_factors",
     "patch_load",
+    "patch_load_coefficient",
     "flow_pressure_funnel",
 ]

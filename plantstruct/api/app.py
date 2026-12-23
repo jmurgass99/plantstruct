@@ -101,6 +101,7 @@ def create_router() -> Any:
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         m, aj, bf = memo.masses, memo.anchorage_J, memo.buckling_full
+        hoop = memo.hoop_seismic
 
         return {
             "masses": {
@@ -122,10 +123,10 @@ def create_router() -> Any:
             },
             "buckling": {
                 "ratio": max(bf["DCR_interaction"], bf["DCR_axial_Fc"]),
-                "status": "safe" if bf["is_safe"] else "unsafe",
+                "status": "safe" if bf["is_safe"] and hoop["DCR"] <= 1.0 else "unsafe",
                 "governing_mode": bf["governing_mode"],
                 "DCR_axial": max(bf["DCR_axial"], bf["DCR_axial_Fc"]),
-                "DCR_hoop": bf["DCR_hoop"],
+                "DCR_hoop": max(bf["DCR_hoop"], hoop["DCR"]),
                 "alpha_diamond": bf["alpha_diamond"],
             },
             "memo_md": memo.markdown,

@@ -22,7 +22,7 @@ from ..tanks import (
     ShellBucklingFullInput, check_shell_buckling_full,
 )
 from ..tanks.api650 import GAMMA_STEEL_KN_M3
-from ..tanks.shell_buckling import seismic_shell_compression_MPa
+from ..tanks.shell_buckling import seismic_hoop_stress, seismic_shell_compression_MPa
 from ..tanks.shell_design import shell_thickness_one_foot
 
 
@@ -55,6 +55,7 @@ class TankMemoResult:
     anchorage_J: dict
     buckling_full: dict
     shell_thickness: dict
+    hoop_seismic: dict
     markdown: str
     is_safe: bool
 
@@ -66,6 +67,7 @@ class TankMemoResult:
             "anchorage_J": self.anchorage_J,
             "buckling_full": self.buckling_full,
             "shell_thickness": self.shell_thickness,
+            "hoop_seismic": self.hoop_seismic,
             "is_safe": self.is_safe,
         }
 
@@ -144,6 +146,10 @@ def render_tank_memo(inp: TankMemoInput) -> TankMemoResult:
         Fy_MPa=inp.Fy_shell_MPa,
     ))
     pandeo_ok = b.is_safe and bf.is_safe
+    hs = seismic_hoop_stress(
+        inp.D_m, inp.H_l_m, inp.t_shell_mm, inp.Sa_i_g, inp.Sa_c_g, inp.A_v, liquid_G,
+        Sd_MPa=b.sigma_hoop_allowable_MPa, Fy_MPa=inp.Fy_shell_MPa)
+    hoop_ok = hs.DCR <= 1.0
 
     # --- Espesor por hidrostática (API 650 §5.6 — 1-Foot Method) ---
     try:
@@ -255,6 +261,8 @@ def render_tank_memo(inp: TankMemoInput) -> TankMemoResult:
         f"- F_C = {bf.Fc_api650_e6223_MPa:.1f} MPa (E.6.2.2.3) -> DCR = {bf.DCR_axial_Fc:.3f}\n"
         f"- DCR_axial (alpha*E*t/R) = {b.DCR_axial:.3f}\n"
         f"- DCR_hoop (traccion anular) = {b.DCR_hoop:.3f}\n"
+        f"- sigma_T sismica = {hs.sigma_T_MPa:.1f} MPa (N_h = {hs.N_h_kN_m:.0f}, N_i = {hs.N_i_kN_m:.0f}, "
+        f"N_c = {hs.N_c_kN_m:.0f} kN/m) <= {hs.allowable_MPa:.1f} MPa -> DCR = {hs.DCR:.3f}\n"
         f"- DCR_interaction = {b.DCR_interaction:.3f}\n"
         f"- Rotter alpha_diamond = {bf.alpha_diamond:.3f}\n"
         f"- Pandeo diamante: Fbi = {bf.Fbi_diamond_MPa:.1f} MPa\n"
@@ -266,7 +274,7 @@ def render_tank_memo(inp: TankMemoInput) -> TankMemoResult:
     # veredicto global NO puede ser CUMPLE. Y «NO CALCULADO» no es «NO CUMPLE»:
     # los dos son desfavorables, pero le dicen cosas distintas al que lee la
     # memoria -- uno manda a redimensionar, el otro a usar otro metodo.
-    is_safe = a.is_safe and pandeo_ok and (t_check_ok is True)
+    is_safe = a.is_safe and pandeo_ok and hoop_ok and (t_check_ok is True)
     _espesor = ("NO CALCULADO" if t_check_ok is None
                 else ("OK" if t_check_ok else "NO CUMPLE"))
     md_sections.append(
@@ -274,6 +282,7 @@ def render_tank_memo(inp: TankMemoInput) -> TankMemoResult:
         f"- Espesor: {_espesor}\n"
         f"- Anclajes: {'OK' if a.is_safe else 'NO CUMPLE'}\n"
         f"- Pandeo: {'OK' if pandeo_ok else 'NO CUMPLE'}\n"
+        f"- Traccion anular sismica: {'OK' if hoop_ok else 'NO CUMPLE'}\n"
         f"- **VERIFICACION GLOBAL: {'CUMPLE' if is_safe else 'NO CUMPLE'}**\n"
     )
 
@@ -284,7 +293,7 @@ def render_tank_memo(inp: TankMemoInput) -> TankMemoResult:
         buckling=b.to_dict(),
         anchorage_J=aj.to_dict(),
         buckling_full=bf.to_dict(),
-        shell_thickness=shell_thick_dict,
+        shell_thickness=shell_thick_dict, hoop_seismic=hs.to_dict(),
         markdown=md, is_safe=is_safe,
     )
 
